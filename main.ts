@@ -272,6 +272,7 @@ function BD() {
 const PCD = BD();
 let nodes = 0;
 let nodeCap = 0;
+let PROBE = false;
 function SP() {
   nodes++;
   return nodes <= nodeCap;
@@ -439,14 +440,28 @@ function LS(cube, twist, flip, slice, cperm, d1, state, prevFace, path, depth) {
     const epNow = EP[depth];
     const cp2 = cperm, ud2 = PRR(epNow, 0, 8, 0), sp2 = PRR(epNow, 8, 4, 8);
     const room = state.best - 1 - depth;
-    if (room < 0 || L2(cp2, ud2, sp2) > room) return;
+    if (room < 0) return;
+    const l2 = L2(cp2, ud2, sp2);
+    if (l2 > room) {
+      if (l2 === room + 1) state.P.cntL2++;
+      return;
+    }
     const key = (cp2 * 40320 + ud2) * 24 + sp2;
     if ((state.tried.get(key) ?? -1) >= room) return;
-    state.tried.set(key, room);
-    const p2 = P2(cp2, ud2, sp2, room);
+    const p2 = P2(cp2, ud2, sp2, PROBE ? room + 2 : room);
+    if (nodes <= nodeCap) {
+      state.tried.set(key, room);
+      state.P.g1done++;
+      if (PROBE && p2) {
+        const totA = depth + p2.length;
+        if (totA === state.best) state.P.cntNear++;
+        else if (totA === state.best + 1) state.P.cntP1++;
+      }
+    }
     if (p2 && depth + p2.length < state.best) {
       state.best = depth + p2.length;
       state.sol = path.slice(0, depth).concat(p2);
+      if (state.stopImp) state.stop = true;
     }
     return;
   }
@@ -494,7 +509,7 @@ function LS(cube, twist, flip, slice, cperm, d1, state, prevFace, path, depth) {
     if (depth + 1 + olb[j] > d1) continue;
     if (depth + 1 + otb[j] >= state.best) continue;
     nodes++;
-    if (nodes > nodeCap) return;
+    if (nodes > nodeCap || state.stop) return;
     const m = oms[j];
     const epCur = EP[depth], epNext = EP[depth + 1], mvEp = MEP[m];
     for (let i = 0; i < 12; i++) epNext[i] = epCur[mvEp[i]];
@@ -521,19 +536,29 @@ function LS(cube, twist, flip, slice, cperm, d1, state, prevFace, path, depth) {
     RK[0] = SR[depth][0]; OR[0] = SO[depth][0];
     RK[1] = SR[depth][1]; OR[1] = SO[depth][1];
     RK[2] = SR[depth][2]; OR[2] = SO[depth][2];
-    if (nodes > nodeCap) return;
+    if (nodes > nodeCap || state.stop) return;
   }
 }
-function SS(cube, bestLen, maxD1) {
+function SS(cube, bestLen, maxD1, P, stopD1, stopImp) {
   IS(cube);
   if (PD.length === 0) PMX();
-  const state = { best: bestLen, sol: null, tried: new Map() };
+  const state = { best: bestLen, sol: null, tried: P.tried, P, stopImp: !!stopImp, stop: false };
   const twist = TO1(cube), flip = FO1(cube), slice = SO1(cube), cperm = CPO(cube);
   const lb = L1(twist, flip, slice);
+  let lvlBase = nodes;
   for (let d1 = lb; d1 <= maxD1 && d1 < state.best; d1++) {
+    if (P.done.has(d1)) continue;
     LS(cube, twist, flip, slice, cperm, d1, state, -1, new Array(24), 0);
-    if (nodes > nodeCap) break;
+    if (nodes > nodeCap || state.stop) break;
+    P.done.add(d1);
+    P.scorePrev = NSCORE(P);
+    P.cntNear = 0; P.cntP1 = 0; P.lvlNodes = 0;
+    lvlBase = nodes;
+    if (stopD1 !== undefined && d1 >= stopD1) break;
   }
+  P.lvlNodes += nodes - lvlBase;
+  P.finished = true;
+  for (let d1 = lb; d1 <= maxD1; d1++) if (!P.done.has(d1)) { P.finished = false; break; }
   return state.sol;
 }
 function SY(ms) {
@@ -585,18 +610,29 @@ function PR(pos, n) {
   }
   return r;
 }
+const PUUSED = new Uint8Array(12);
 function PU(r, n, k, out) {
-  const used = new Array(n).fill(false);
   for (let i = 0; i < k; i++) {
     const block = PC[n - 1 - i][k - 1 - i];
     let c = (r / block) | 0;
     r -= c * block;
     let v = -1;
-    while (c >= 0) { v++; if (!used[v]) c--; }
+    while (c >= 0) { v++; if (!PUUSED[v]) c--; }
     out[i] = v;
-    used[v] = true;
+    PUUSED[v] = 1;
   }
+  for (let i = 0; i < k; i++) PUUSED[out[i]] = 0;
   return out;
+}
+function PR2(pos, n) {
+  let r = 0, used = 0;
+  const k = pos.length;
+  for (let i = 0; i < k; i++) {
+    const v = pos[i];
+    r += POP[((1 << v) - 1) & ~used] * PC[n - 1 - i][k - 1 - i];
+    used |= 1 << v;
+  }
+  return r;
 }
 const EPM = [], CPM = [];
 for (let m = 0; m < 18; m++) {
@@ -620,7 +656,7 @@ function BE(tracked) {
         npos[i] = EPM[m][pos[i]];
         if (MV[m].eo[npos[i]]) mask |= 1 << i;
       }
-      rankMove[r * 18 + m] = PR(npos, n);
+      rankMove[r * 18 + m] = PR2(npos, n);
       flipMask[r * 18 + m] = mask;
     }
   }
@@ -628,7 +664,7 @@ function BE(tracked) {
   const dist = new Uint8Array(size).fill(255);
   const q = new Int32Array(size);
   let head = 0, tail = 0;
-  const startRank = PR(tracked.slice(), n);
+  const startRank = PR2(tracked.slice(), n);
   dist[startRank << k] = 0;
   q[tail++] = startRank << k;
   const rm = rankMove, fm = flipMask, mask = oriStates - 1;
@@ -661,7 +697,7 @@ function BC(tracked) {
         add += MV[m].co[npos[i]] * mult;
         mult *= 3;
       }
-      rankMove[r * 18 + m] = PR(npos, n);
+      rankMove[r * 18 + m] = PR2(npos, n);
       addCode[r * 18 + m] = add;
     }
   }
@@ -677,7 +713,7 @@ function BC(tracked) {
   const dist = new Uint8Array(size).fill(255);
   const q = new Int32Array(size);
   let head = 0, tail = 0;
-  const startRank = PR(tracked.slice(), n);
+  const startRank = PR2(tracked.slice(), n);
   dist[startRank * oriStates] = 0;
   q[tail++] = startRank * oriStates;
   const rm = rankMove, ac = addCode, at = addTable;
@@ -731,7 +767,7 @@ for (let d = 0; d < 26; d++) EP.push(new Array(12));
 const RK = new Int32Array(5), OR = new Int32Array(5);
 const SR = [], SO = [];
 for (let d = 0; d < 26; d++) { SR.push(new Int32Array(5)); SO.push(new Int32Array(5)); }
-const GB = 46000000;
+const GB = 56500000;
 function VF(cube, ms) {
   if (!ms) return false;
   return IS2(AMS(CL(cube), ms));
@@ -743,17 +779,6 @@ function LB(cube) {
   const c = PCD[CPO(cube)];
   if (c > h) h = c;
   return h;
-}
-function IA(cube, best, RT, maxD1, endCap) {
-  nodeCap = endCap;
-  if (nodes > nodeCap) return best;
-  const rotated = RC(cube, RT);
-  const sol = SS(rotated, best.length, maxD1);
-  if (sol) {
-    const mapped = SY(UM1(sol, RT));
-    if (mapped.length < best.length && VF(cube, mapped)) return mapped;
-  }
-  return best;
 }
 function MN(m) {
   return FC[(m / 3) | 0] + ['', '2', "'"][m % 3];
@@ -779,52 +804,96 @@ function GD(i, fn) {
   } catch (e) {
   }
 }
-function II(cube, best, endCap) {
+function IO(cube, best, RT, inv, maxD1, endCap, P, stopD1, stopImp) {
   nodeCap = endCap;
   if (nodes > nodeCap) return best;
-  const inv = IC(cube);
-  const sol = SS(inv, best.length, 15);
+  const target = inv ? IC(cube) : cube;
+  const rotated = RC(target, RT);
+  const sol = SS(rotated, best.length, maxD1, P, stopD1, stopImp);
   if (sol) {
-    const mapped = SY(sol.slice().reverse().map((m) => ((m / 3) | 0) * 3 + (2 - (m % 3))));
+    let mapped = UM1(sol, RT);
+    if (inv) mapped = mapped.slice().reverse().map((m) => ((m / 3) | 0) * 3 + (2 - (m % 3)));
+    mapped = SY(mapped);
     if (mapped.length < best.length && VF(cube, mapped)) return mapped;
   }
   return best;
 }
+const ORIS = [
+  { rt: 0, inv: true, d1: 15 }, { rt: 0, inv: false, d1: 16 },
+  { rt: 1, inv: true, d1: 15 }, { rt: 1, inv: false, d1: 16 },
+  { rt: 2, inv: true, d1: 15 }, { rt: 2, inv: false, d1: 16 },
+];
 function GO(i) {
   return answers[i].length - LB(cubes[i]);
 }
-function RI(capPerCube, minLen) {
+const PST = cubes.map(() => ORIS.map(() => ({ tried: new Map(), done: new Set(), finished: false, cntL2: 0, g1done: 0, cntNear: 0, cntP1: 0, lvlNodes: 0, scorePrev: 0, spent: 0, deepSpent: 0 })));
+function NSCORE(P) {
+  return (2 * P.cntNear + P.cntP1) / Math.max(1, P.lvlNodes / 1000000);
+}
+function DENS(P) {
+  return (P.cntL2 + 2 * P.g1done) / Math.max(1, P.spent / 1000000);
+}
+function RUN(i, oi, chunk, stopD1, stopImp) {
+  const ori = ORIS[oi];
+  const cap = Math.min(GB, nodes + chunk);
+  const n0 = nodes;
+  const len0 = answers[i].length;
+  GD(i, () => IO(cubes[i], answers[i], ROT[ori.rt], ori.inv, ori.d1, cap, PST[i][oi], stopD1, stopImp));
+  PST[i][oi].spent += nodes - n0;
+  if (answers[i].length < len0) {
+    for (const P of PST[i]) { P.cntNear = 0; P.cntP1 = 0; P.cntL2 = 0; P.g1done = 0; P.deepSpent = 0; }
+  }
+}
+function ORDER(minLen) {
+  return cubes.map((_, i) => i).filter((i) => answers[i].length >= minLen)
+    .sort((a, b) => (GO(b) - GO(a)) || (answers[a].length - answers[b].length));
+}
+for (let i = 0; i < cubes.length; i++) RUN(i, 0, 2000000);
+for (let i = 0; i < cubes.length; i++) if (answers[i].length >= 20) RUN(i, 1, 1250000);
+for (const i of ORDER(0)) if (answers[i].length < 20) RUN(i, 1, 700000);
+for (const passOi of [1, 0]) {
+  for (const tierChunk of [1750000, 5000000]) {
+    const cand = [];
+    for (let i = 0; i < cubes.length; i++) {
+      if (answers[i].length < 18) continue;
+      const P = PST[i][passOi];
+      if (P.done.has(12)) continue;
+      if (tierChunk === 1750000 && P.cntL2 === 0 && P.g1done === 0 && P.cntNear === 0 && P.cntP1 === 0) continue;
+      if (tierChunk === 5000000 && P.g1done < 50) continue;
+      const d = tierChunk === 5000000 ? P.g1done / Math.max(1, P.lvlNodes / 1000000) + 5 * GO(i) : DENS(P) + 200 * NSCORE(P) + 100 * GO(i);
+      cand.push({ i, oi: passOi, d, gap: GO(i) });
+    }
+    cand.sort((a, b) => (b.d - a.d) || (b.gap - a.gap));
+    for (const c of cand) {
+      if (nodes >= GB) break;
+      const P = PST[c.i][c.oi];
+      const n0 = nodes;
+      RUN(c.i, c.oi, tierChunk, 12, true);
+      P.deepSpent += nodes - n0;
+    }
+    if (nodes >= GB) break;
+  }
+  if (nodes >= GB) break;
+}
+while (nodes < GB) {
+  let bi = -1, boi = -1, bD = -1, bGap = -1, bSpent = 1e18;
   for (let i = 0; i < cubes.length; i++) {
-    if (answers[i].length < minLen) continue;
-    GD(i, () => II(cubes[i], answers[i], Math.min(GB, nodes + capPerCube)));
+    if (answers[i].length < 18) continue;
+    for (let oi = 0; oi < ORIS.length; oi++) {
+      const P = PST[i][oi];
+      if (P.finished || P.deepSpent >= 12000000) continue;
+      const d = Math.max(NSCORE(P), P.scorePrev) + 0.1 * DENS(P);
+      const gap = GO(i);
+      if (d > bD || (d === bD && (gap > bGap || (gap === bGap && P.spent < bSpent)))) {
+        bi = i; boi = oi; bD = d; bGap = gap; bSpent = P.spent;
+      }
+    }
   }
+  if (bi < 0) break;
+  const n0 = nodes;
+  RUN(bi, boi, 2000000, 13);
+  PST[bi][boi].deepSpent += nodes - n0;
 }
-function RA(capPerCube, minLen) {
-  for (let i = 0; i < cubes.length; i++) {
-    if (answers[i].length < minLen) continue;
-    GD(i, () => IA(cubes[i], answers[i], ROT[0], 15, Math.min(GB, nodes + capPerCube)));
-  }
-}
-function DR(inverse, capPerCube) {
-  const order = cubes.map((_, i) => i).sort((a, b) => (GO(b) - GO(a)) || (answers[a].length - answers[b].length));
-  for (const i of order) {
-    if (answers[i].length < 17) continue;
-    if (inverse) GD(i, () => II(cubes[i], answers[i], Math.min(GB, nodes + capPerCube)));
-    else GD(i, () => IA(cubes[i], answers[i], ROT[0], 16, Math.min(GB, nodes + capPerCube)));
-  }
-}
-RI(2000000, 0);
-RA(1000000, 20);
-DR(false, 2000000);
-DR(true, 2000000);
-DR(false, 3000000);
-DR(true, 3000000);
-DR(false, 5000000);
-DR(true, 5000000);
-DR(false, 8000000);
-DR(true, 8000000);
-DR(false, 13000000);
-DR(true, 13000000);
 for (let i = 0; i < ids.length; i++) {
   const dir = join(OD, ids[i]);
   mkdirSync(dir, { recursive: true });

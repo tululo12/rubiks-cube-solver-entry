@@ -10,20 +10,8 @@ as it can prove within one shared node budget.
 
 ## How it works
 
-- Kociemba two-phase search (twist/flip/slice coordinates with
-  BFS pruning tables, corner-permutation distance, and 5-edge /
-  5-corner pattern databases built at startup), run first on the
-  inverse cube — whose two-phase breakthroughs are far cheaper —
-  then on the cube itself, in rounds prioritized by each cube's
-  gap to its lower bound.
-- Two passes under one global, work-counted node budget of
-  46,000,000: pass 1 guarantees a valid solution for every cube;
-  later rounds spend the rest where the gap is largest. The
-  budget is calibrated so the worst-case wall stays near 20
-  seconds of the 60-second grader limit. No clock, randomness
-  or environment input feeds any decision, so repeated
-  executions write byte-identical answers, and every answer is
-  verified solved before it is written.
+- Kociemba two-phase search (twist/flip/slice coordinates with BFS pruning tables, corner-permutation distance, and 5-edge / 5-corner pattern databases built at startup), run over all six orientations (the cube and its inverse, each under three whole-cube rotations) with persistent per-orientation search state: completed phase-1 depths are never re-walked, and phase-2 results are cached across rounds.
+- Two passes under one global, work-counted node budget of 56,500,000: pass 1 guarantees a valid solution for every cube; then inverse and axis sweeps, followed by tiered completion funding — every promising orientation state first receives a shallow chunk, then the states with the highest phase-2 completion throughput receive deep chunks that finish their phase-1 depth-12 trees, stopping as soon as a breakthrough lands. The budget is calibrated so the worst-case wall stays near 24 seconds of the 60-second grader limit. No clock, randomness or environment input feeds any decision, so repeated executions write byte-identical answers, and every answer is verified solved before it is written.
 
 ## Run locally
 
